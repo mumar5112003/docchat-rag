@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocChat — Document Q&A with Cited Answers</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0d1220; color: #e8ecf6; height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 18px 28px; border-bottom: 1px solid #1e2740; display: flex; align-items: center; justify-content: space-between; background: #0f1526; }
+  header h1 { font-size: 19px; font-weight: 700; }
+  header h1 span { color: #5eead4; }
+  header small { color: #6b7794; font-size: 13px; }
+  .badge { font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px solid #2dd4bf55; color: #7ef0e0; }
+  main { flex: 1; display: flex; overflow: hidden; }
+  .chat { flex: 1.2; display: flex; flex-direction: column; border-right: 1px solid #1e2740; }
+  .messages { flex: 1; overflow-y: auto; padding: 26px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { max-width: 85%; padding: 14px 18px; border-radius: 14px; line-height: 1.55; font-size: 15px; }
+  .user { align-self: flex-end; background: #1d3461; border: 1px solid #2c4a85; }
+  .bot { align-self: flex-start; background: #131b30; border: 1px solid #223055; }
+  .bot .cite { display: inline-block; background: #0e2f2b; color: #5eead4; border: 1px solid #2dd4bf66; border-radius: 6px; font-size: 12px; font-weight: 700; padding: 0 6px; margin: 0 2px; cursor: pointer; }
+  .meta { font-size: 12px; color: #5d6a8a; margin-top: 8px; }
+  .inputRow { display: flex; gap: 10px; padding: 18px 26px; border-top: 1px solid #1e2740; background: #0f1526; }
+  input[type=text] { flex: 1; background: #131b30; border: 1px solid #2a3a63; color: #e8ecf6; border-radius: 10px; padding: 13px 16px; font-size: 15px; outline: none; }
+  input[type=text]:focus { border-color: #2dd4bf; }
+  button { background: #14b8a6; color: #04211d; font-weight: 700; border: 0; border-radius: 10px; padding: 0 26px; font-size: 15px; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  .sources { flex: 1; overflow-y: auto; padding: 24px; background: #0b101c; }
+  .sources h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 2px; color: #6b7794; margin-bottom: 14px; }
+  .src { background: #121a2e; border: 1px solid #223055; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; font-size: 13.5px; line-height: 1.55; }
+  .src.active { border-color: #2dd4bf; box-shadow: 0 0 0 1px #2dd4bf44; }
+  .src .head { display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .src .doc { color: #5eead4; font-weight: 700; font-size: 13px; }
+  .src .scores { color: #5d6a8a; font-size: 12px; }
+  .hint { color: #46536f; font-size: 13px; text-align: center; margin-top: 40px; line-height: 2; }
+  .hint b { color: #6b7794; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Doc<span>Chat</span> <small>· hybrid retrieval (BM25 + MiniLM embeddings) · cited answers · refuses when unsure</small></h1>
+  <div class="badge" id="status">indexing…</div>
+</header>
+<main>
+  <section class="chat">
+    <div class="messages" id="messages">
+      <div class="hint">Ask about the indexed documents:<br><b>refund policy · employee onboarding · security & support</b><br>e.g. “How long do I have to get a refund on an annual plan?”</div>
+    </div>
+    <div class="inputRow">
+      <input type="text" id="q" placeholder="Ask a question about the documents…" autocomplete="off">
+      <button id="send" disabled>Ask</button>
+    </div>
+  </section>
+  <aside class="sources">
+    <h2>Retrieved sources</h2>
+    <div id="srcList"><div class="hint">Sources for each answer appear here with retrieval scores.</div></div>
+  </aside>
+</main>
+<script>
+const messages = document.getElementById('messages');
+const srcList = document.getElementById('srcList');
+const q = document.getElementById('q');
+const send = document.getElementById('send');
+const status = document.getElementById('status');
+
+async function poll() {
+  try {
+    const r = await fetch('/api/status').then((r) => r.json());
+    if (r.ready) { status.textContent = 'index ready'; send.disabled = false; return; }
+  } catch {}
+  setTimeout(poll, 800);
+}
+poll();
+
+function add(cls, html) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + cls;
+  div.innerHTML = html;
+  messages.appendChild(div);
+  messages.scrollTop = messages.scrollHeight;
+  return div;
+}
+
+function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+async function ask() {
+  const question = q.value.trim();
+  if (!question) return;
+  q.value = '';
+  add('user', esc(question));
+  const pending = add('bot', '<span style="color:#5d6a8a">searching documents…</span>');
+  send.disabled = true;
+  try {
+    const res = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question }) }).then((r) => r.json());
+    const answerHtml = esc(res.answer).replace(/\[(\d+)\]/g, '<span class="cite" data-n="$1">$1</span>');
+    pending.innerHTML = answerHtml + `<div class="meta">${res.mode === 'llm' ? 'LLM answer, grounded' : res.mode === 'extractive' ? 'extractive answer, no LLM needed' : 'refused: not in documents'} · ${res.latencyMs} ms · ${res.sources.length} sources</div>`;
+    srcList.innerHTML = res.sources.map((s) => `
+      <div class="src" id="src-${s.n}">
+        <div class="head"><span class="doc">[${s.n}] ${esc(s.doc)}</span><span class="scores">sem ${s.semantic} · bm25 ${s.lexical}</span></div>
+        ${esc(s.text)}
+      </div>`).join('') || '<div class="hint">No sources passed the confidence floor.</div>';
+    pending.querySelectorAll('.cite').forEach((c) => c.addEventListener('click', () => {
+      document.querySelectorAll('.src').forEach((s) => s.classList.remove('active'));
+      const el = document.getElementById('src-' + c.dataset.n);
+      if (el) { el.classList.add('active'); el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    }));
+  } catch (e) {
+    pending.textContent = 'Something went wrong: ' + e.message;
+  }
+  send.disabled = false;
+  q.focus();
+}
+send.addEventListener('click', ask);
+q.addEventListener('keydown', (e) => { if (e.key === 'Enter') ask(); });
+</script>
+</body>
+</html>
